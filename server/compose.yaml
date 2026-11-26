@@ -36,12 +36,10 @@ services:
     depends_on:
       browser:
         condition: service_healthy
-  web:
+  nginx:
     build:
       context: .
       dockerfile: deploy/gateway.Dockerfile
-      additional_contexts:
-        frontend: ../frontend
     restart: unless-stopped
     ports:
       - "127.0.0.1:8787:8080"

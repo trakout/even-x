@@ -145,24 +145,58 @@ for source_dir in "$server_dir/.." "$server_dir"; do
   bash "$server_dir/install.sh" --source "$source_dir" --url https://reader.example.test >/dev/null
   tail -n 1 "$work/docker.log" | grep -Fq -- "-f $server_dir/compose.yaml exec"
 done
-# With a downloaded script (stdin), the source archive is fetched into a
-# stable version directory. Substitute the local fixture for the GitHub URL.
-mkdir -p "$work/archive/server" "$work/archive/frontend"
+# Run the README's piped installer from outside the checkout against release fixtures.
+mkdir -p "$work/archive/server"
 cp "$server_dir/compose.yaml" "$work/archive/server/"
-cp "$server_dir/../frontend/package.json" "$work/archive/frontend/"
-tar -czf "$work/fixture.tar.gz" -C "$work" archive
+make_bundle() {
+  tar -czf "$work/fixture.tar.gz" -C "$work/archive" server
+  shasum -a 256 < "$work/fixture.tar.gz" | awk '{print $1 "  even-x-server.tar.gz"}' > "$work/SHA256SUMS"
+}
+make_bundle
+cp "$server_dir/setup.sh" "$work/setup.sh"
+echo 'https://github.com/trakout/even-x/releases/tag/v0.1.0' > "$work/latest"
 cat > "$work/bin/curl" <<'MOCK'
 #!/bin/sh
-case "$*" in *https://codeload.github.com/trakout/even-x/tar.gz/master*) ;; *) exit 1;; esac
+set -eu
+base=https://github.com/trakout/even-x/releases
+tag=$(cat "$MOCK_STATE/latest")
+tag=${tag##*/}
+case "$*" in
+  *"$base/latest") cat "$MOCK_STATE/latest"; exit 0;;
+  *"$base/download/$tag/setup.sh "*) file=setup.sh;;
+  *"$base/download/$tag/SHA256SUMS "*) file=SHA256SUMS;;
+  *"$base/download/$tag/even-x-server.tar.gz "*) file=fixture.tar.gz;;
+  *) exit 1;;
+esac
+echo "$file" >> "$MOCK_STATE/downloads"
 while [ "$1" != "-o" ]; do shift; done
-cp "$MOCK_STATE/fixture.tar.gz" "$2"
+cp "$MOCK_STATE/$file" "$2"
 MOCK
 chmod +x "$work/bin/curl"
+cd "$work"
 for _ in 1 2; do
   bash -s -- --url https://reader.example.test < "$server_dir/install.sh" >/dev/null
 done
 test "$(find "$work/data/versions" -name compose.yaml | wc -l | tr -d ' ')" = 1
+test "$(grep -Fxc fixture.tar.gz "$work/downloads")" = 1
 grep -Eq -- "-f $work/data/versions/[a-f0-9]+/server/compose.yaml up" "$work/docker.log"
+
+echo 'https://github.com/trakout/even-x/releases/tag/v0.2.0' > "$work/latest"
+cp "$work/docker.log" "$work/before-release-error.log"
+printf '%064d  even-x-server.tar.gz\n' 0 > "$work/SHA256SUMS"
+if bash -s -- --url https://reader.example.test < "$server_dir/install.sh" > "$work/error" 2>&1; then exit 1; fi
+grep -Fq 'checksum does not match' "$work/error"
+echo v0.2.0 > "$work/archive/server/version"
+make_bundle
+for invalid in 'https://github.com/trakout/even-x/releases' 'https://github.com/trakout/even-x/releases/tag/v0.2.0-beta.1'; do
+  echo "$invalid" > "$work/latest"
+  if bash -s < "$server_dir/install.sh" > "$work/error" 2>&1; then exit 1; fi
+  grep -Fq 'No stable release' "$work/error"
+done
+cmp "$work/before-release-error.log" "$work/docker.log"
+echo 'https://github.com/trakout/even-x/releases/tag/v0.2.0' > "$work/latest"
+bash -s -- --url https://reader.example.test < "$server_dir/install.sh" >/dev/null
+test "$(find "$work/data/versions" -name compose.yaml | wc -l | tr -d ' ')" = 2
 cmp "$work/original" "$work/data/credentials.env"
 cmp "$work/before-url.log" "$work/tailscale.log"
-echo "Installer rerun, concurrency, conflict, recovery, saved-key, custom URL and downloaded-script checks passed."
+echo "Installer rerun, concurrency, conflict, recovery, saved-key, release bootstrap, checksum and upgrade checks passed."

@@ -2,7 +2,7 @@ mod browser;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -19,6 +19,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
+use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Clone, Copy)]
 struct Problem(StatusCode, &'static str);
@@ -50,17 +51,6 @@ fn matches(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
-    headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .into_iter()
-        .flat_map(|s| s.split(';'))
-        .filter_map(|s| s.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map_or("", |(_, v)| v)
-}
-
 // The reverse proxy overwrites Host with the original request's authority.
 fn same_origin(headers: &HeaderMap) -> Result<()> {
     let host = headers
@@ -84,7 +74,12 @@ fn same_origin(headers: &HeaderMap) -> Result<()> {
 }
 
 fn reader(app: &App, headers: &HeaderMap) -> Result<()> {
-    if matches(cookie(headers, "even_reader"), &app.reader) {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if matches(token, &app.reader) {
         Ok(())
     } else {
         Err(UNPAIRED)
@@ -96,35 +91,19 @@ struct Pair {
     key: String,
 }
 
-async fn pair(
-    State(app): State<Arc<App>>,
-    h: HeaderMap,
-    Json(input): Json<Pair>,
-) -> Result<Response> {
-    same_origin(&h)?;
+async fn pair(State(app): State<Arc<App>>, Json(input): Json<Pair>) -> Result<Json<Value>> {
     if !matches(&input.key, &app.key) {
         return Err(UNPAIRED);
     }
-    Ok((
-        [(
-            header::SET_COOKIE,
-            format!(
-                "even_reader={}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000",
-                app.reader
-            ),
-        )],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response())
+    Ok(Json(json!({ "token": app.reader })))
 }
 
 async fn status(State(app): State<Arc<App>>, h: HeaderMap) -> Json<Value> {
     Json(json!({ "paired": reader(&app, &h).is_ok() }))
 }
 
-async fn setup(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Response> {
+async fn setup(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Json<Value>> {
     reader(&app, &h)?;
-    same_origin(&h)?;
     let browser = app.browser.try_lock().map_err(|_| BUSY)?;
     browser.open_home().await?;
     let mut random = [0u8; 32];
@@ -132,18 +111,24 @@ async fn setup(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Response> {
         .map_err(|_| Problem(StatusCode::INTERNAL_SERVER_ERROR, "Cannot start sign-in."))?;
     let ticket = format!("{:x}", Sha256::digest(random));
     *app.desktop.lock().await = Some((ticket.clone(), Instant::now() + Duration::from_secs(600)));
-    Ok(([(header::SET_COOKIE, format!("even_desktop={ticket}; Path=/desktop/; HttpOnly; Secure; SameSite=Strict; Max-Age=600"))], StatusCode::NO_CONTENT).into_response())
+    Ok(Json(json!({ "ticket": ticket })))
 }
 
 async fn desktop_auth(State(app): State<Arc<App>>, h: HeaderMap) -> Result<StatusCode> {
-    reader(&app, &h)?;
     if h.contains_key(header::ORIGIN) || h.contains_key("x-desktop-upgrade") {
         same_origin(&h)?;
     }
     let current = app.desktop.lock().await;
-    if current.as_ref().is_some_and(|(ticket, until)| {
-        Instant::now() < *until && matches(cookie(&h, "even_desktop"), ticket)
-    }) {
+    let presented = h
+        .get("x-desktop-uri")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("/desktop/"))
+        .and_then(|s| s.split_once('/'))
+        .map_or("", |(ticket, _)| ticket);
+    if current
+        .as_ref()
+        .is_some_and(|(ticket, until)| Instant::now() < *until && matches(presented, ticket))
+    {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Problem(
@@ -155,7 +140,6 @@ async fn desktop_auth(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Statu
 
 async fn following(State(app): State<Arc<App>>, h: HeaderMap) -> Result<Json<Value>> {
     reader(&app, &h)?;
-    same_origin(&h)?;
     let browser = app.browser.try_lock().map_err(|_| BUSY)?;
     let posts = browser.following().await?;
     Ok(Json(json!({ "posts": posts })))
@@ -183,23 +167,37 @@ async fn main() {
                 && url.fragment().is_none(),
             "use an HTTPS origin"
         );
-        let link = format!("{url}#pair={key}");
-        let code = QrCode::new(link.as_bytes()).unwrap();
-        println!("In the Even phone app, open Even Hub in Developer Mode and scan this private pairing QR.\n{}\nPrivate setup link (also works in a phone browser):\n{link}", code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build());
+        let pairing = json!({ "server": url.origin().ascii_serialization(), "key": key });
+        let code = QrCode::new(pairing.to_string().as_bytes()).unwrap();
+        let qr = code
+            .render::<Dense1x2>()
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark)
+            .build();
+        println!("Private server pairing details\n{qr}\nServer: {url}\nPairing key: {key}");
         return;
     }
     let app = Arc::new(App {
-        reader: format!("{:x}", Sha256::digest(format!("even-x/reader/{key}"))),
+        reader: format!("{:x}", Sha256::digest(format!("even-x/app-reader/{key}"))),
         key,
         desktop: Mutex::new(None),
         browser: Mutex::new(Browser::new()),
     });
+    // The installed app has its own origin. Requests carry explicit credentials.
+    let api = Router::new()
+        .route("/status", get(status))
+        .route("/pair", post(pair))
+        .route("/setup", post(setup))
+        .route("/following", post(following))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
+        );
     let routes = Router::new()
+        .nest("/api", api)
         .route("/health", get(|| async { "ok" }))
-        .route("/api/status", get(status))
-        .route("/api/pair", post(pair))
-        .route("/api/setup", post(setup))
-        .route("/api/following", post(following))
         .route("/internal/desktop", get(desktop_auth))
         .layer(DefaultBodyLimit::max(2048))
         .with_state(app);

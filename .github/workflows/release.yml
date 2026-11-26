@@ -1,0 +1,130 @@
+# Publishes the Even Hub app and Linux server together under one version.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump after the first release
+        type: choice
+        default: minor
+        options: [minor, patch, major]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: even-x-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    # GitHub only includes drafts in release listings for clients with push access.
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.select.outputs.tag }}
+      state: ${{ steps.select.outputs.state }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select release version
+        id: select
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BUMP: ${{ inputs.bump || 'minor' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run Release from $DEFAULT_BRANCH."
+            exit 1
+          fi
+          set -o pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 .github/release-version.py >> "$GITHUB_OUTPUT"
+
+  server:
+    needs: version
+    if: needs.version.outputs.state != 'published'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test native server
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sed -i "/^name = \"even-x\"$/{n;s/^version = .*/version = \"${TAG#v}\"/;}" server/Cargo.toml server/Cargo.lock
+          docker buildx build --target binary --output type=local,dest=out server
+          mkdir -p "smoke/bin/$ARCH"
+          cp out/even-x "smoke/bin/$ARCH/"
+          docker build -f server/deploy/release.Dockerfile -t even-x-smoke smoke
+          docker run --rm -e "PAIR_KEY=$(printf '%064d' 0)" even-x-smoke pair https://server.example > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.arch }}
+          path: out/even-x
+          if-no-files-found: error
+
+  publish:
+    needs: [version, server]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Package Even Hub app
+        working-directory: frontend
+        run: |
+          npm ci
+          jq --arg version "${TAG#v}" '.version = $version' app.json > "$RUNNER_TEMP/app.json"
+          mv "$RUNNER_TEMP/app.json" app.json
+          npm run package
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: binaries
+      - name: Assemble and check release assets
+        run: |
+          bash server/tests/installer.sh
+          mkdir -p release bundle/server/deploy
+          for arch in amd64 arm64; do
+            install -Dm755 "binaries/server-$arch/even-x" "bundle/server/bin/$arch/even-x"
+          done
+          cp server/compose.yaml bundle/server/
+          cp server/deploy/{gateway.Dockerfile,nginx.conf} bundle/server/deploy/
+          cp server/deploy/release.Dockerfile bundle/server/Dockerfile
+          cp LICENSE bundle/server/
+          PAIR_KEY=$(printf '%064d' 0) docker compose -f bundle/server/compose.yaml config -q
+          tar -czf release/even-x-server.tar.gz -C bundle server
+          cp frontend/even-x.ehpk server/setup.sh release/
+          cd release
+          sha256sum even-x-server.tar.gz even-x.ehpk setup.sh > SHA256SUMS
+      - name: Publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.version.outputs.state }}
+        run: |
+          if [[ "$STATE" == new ]]; then
+            git push origin "$GITHUB_SHA:refs/tags/$TAG"
+            echo "<!-- even-x-release-run:$GITHUB_RUN_ID -->" > "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --verify-tag --draft --title "Even X $TAG" --generate-notes --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$TAG" release/* --clobber
+          gh release edit "$TAG" --draft=false --latest

@@ -1,5 +1,6 @@
 import { CreateStartUpPageContainer, OsEventTypeList, TextContainerProperty, TextContainerUpgrade, waitForEvenAppBridge, type EvenAppBridge } from "@evenrealities/even_hub_sdk";
 import "./style.css";
+import { loadConnection, readPairingQr, saveConnection, serverOrigin, validKey, type Connection } from "./pairing";
 
 interface Post { id: string; author: string; text: string }
 interface Page { post: Post; text: string }
@@ -8,26 +9,24 @@ const button = (id: string) => element<HTMLButtonElement>(id);
 const settings = element<HTMLDetailsElement>("settings");
 let pages: Page[] = [];
 let index = 0;
-let paired = false;
+let connection = loadConnection();
 let busy = false;
 let message = "Connecting…";
 let bridge: EvenAppBridge | undefined;
 let updates = Promise.resolve();
 
-async function api<T>(path: string, body?: object): Promise<T> {
-  const response = await fetch("/api/" + path, body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+async function api<T>(target: Pick<Connection, "server"> & { token?: string }, path: string, body: object): Promise<T> {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (target.token) headers.set("Authorization", "Bearer " + target.token);
+  const response = await fetch(new URL("/api/" + path, target.server), {
+    method: "POST", headers, body: JSON.stringify(body), credentials: "omit", redirect: "error",
+  }).catch(() => { throw new Error("Cannot reach this server. Check the address and your private connection."); });
   if (!response.ok) {
-    if (response.status === 401) {
-      paired = false;
-      pages = [];
-      index = 0;
-    }
+    if (response.status === 401 && target === connection) forgetServer();
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error ?? "Server unavailable. Check the private connection and retry.");
   }
-  return response.status === 204 ? undefined as T : response.json();
+  return response.json();
 }
 
 // Bound both the number of lines and the width of unbroken strings on the G2.
@@ -68,8 +67,11 @@ function draw() {
   element("position").textContent = page ? (index + 1) + " / " + pages.length : "";
   button("prev").disabled = index <= 0 || busy;
   button("next").disabled = index >= pages.length - 1 || busy;
-  button("refresh").disabled = button("signin").disabled = !paired || busy;
-  element("pair").hidden = paired;
+  button("refresh").disabled = button("signin").disabled = !connection || busy;
+  button("submit-pair").disabled = button("scan").disabled = button("forget").disabled = busy;
+  element("pair").hidden = Boolean(connection);
+  element("connection").hidden = !connection;
+  element("server").textContent = connection?.server ?? "";
   const display = message || (page ? page.post.author + "   " + (index + 1) + "/" + pages.length + "\n\n" + page.text : "Tap to refresh Following");
   const target = bridge;
   if (target) {
@@ -94,12 +96,12 @@ function failure(error: unknown) {
 }
 
 async function refresh() {
-  if (!paired || busy || !element("desktop").hidden) return;
+  if (!connection || busy || !element("desktop").hidden) return;
   busy = true;
   message = "Refreshing Following…";
   draw();
   try {
-    const result = await api<{ posts: Post[] }>("following", {});
+    const result = await api<{ posts: Post[] }>(connection, "following", {});
     pages = result.posts.flatMap(paginate);
     index = 0;
     message = pages.length ? "" : "No text posts in this batch. Tap to refresh.";
@@ -111,12 +113,17 @@ button("refresh").onclick = refresh;
 button("prev").onclick = () => move(-1);
 button("next").onclick = () => move(1);
 button("signin").onclick = async () => {
+  if (!connection || busy) return;
   busy = true;
   message = "Opening your private browser…";
   draw();
   try {
-    await api("setup", {});
-    element<HTMLIFrameElement>("screen").src = "/desktop/vnc.html?autoconnect=true&resize=scale&path=%2Fdesktop%2Fwebsockify";
+    const { ticket } = await api<{ ticket: string }>(connection, "setup", {});
+    if (!validKey(ticket)) throw new Error("The server could not start sign-in.");
+    const root = "/desktop/" + ticket + "/";
+    const screen = new URL(root + "vnc.html", connection.server);
+    screen.search = new URLSearchParams({ autoconnect: "true", resize: "scale", path: root + "websockify" }).toString();
+    element<HTMLIFrameElement>("screen").src = screen.href;
     element("desktop").hidden = false;
     message = "Finish sign-in on your phone.";
   } catch (error) { failure(error); }
@@ -128,26 +135,57 @@ button("done").onclick = () => {
   void refresh();
 };
 
-async function connect(key?: string) {
-  try {
-    if (key) await api("pair", { key });
-    paired = (await api<{ paired: boolean }>("status")).paired;
-    message = paired ? "Tap to refresh Following." : "Scan the pairing QR from your server.";
-    settings.open = !paired;
-    if (paired) await refresh();
-  } catch (error) { failure(error); }
+function forgetServer() {
+  connection = undefined;
+  saveConnection();
+  pages = [];
+  index = 0;
+  message = "Connect your server in Settings.";
+  settings.open = true;
   draw();
 }
-element<HTMLFormElement>("pair").onsubmit = event => {
-  event.preventDefault();
-  const input = element<HTMLInputElement>("key");
-  void connect(input.value.trim());
-  input.value = "";
+button("forget").onclick = forgetServer;
+const address = element<HTMLInputElement>("address");
+const key = element<HTMLInputElement>("key");
+button("scan").onclick = async () => {
+  if (!bridge || busy) return;
+  busy = true;
+  draw();
+  try {
+    const photo = await bridge.captureImageFromCamera();
+    if (!photo) return;
+    const pairing = await readPairingQr(photo);
+    address.value = pairing.server;
+    key.value = pairing.key;
+    message = "Check the server address, then tap Connect to server.";
+  } catch (error) { failure(error); }
+  finally { busy = false; draw(); }
 };
-element("server").textContent = location.host;
-const pairingKey = new URLSearchParams(location.hash.slice(1)).get("pair");
-if (pairingKey) history.replaceState(null, "", location.pathname);
-void connect(pairingKey ?? undefined);
+element<HTMLFormElement>("pair").onsubmit = async event => {
+  event.preventDefault();
+  if (busy) return;
+  busy = true;
+  message = "Connecting to your server…";
+  draw();
+  try {
+    const server = serverOrigin(address.value);
+    if (!validKey(key.value.trim())) throw new Error("Enter the pairing key printed by your server.");
+    const { token } = await api<{ token: string }>({ server }, "pair", { key: key.value.trim() });
+    if (!validKey(token)) throw new Error("This server returned an invalid pairing response.");
+    saveConnection({ server, token });
+    connection = { server, token };
+    key.value = "";
+    settings.open = false;
+  } catch (error) { failure(error); }
+  finally { busy = false; draw(); }
+  if (connection) await refresh();
+};
+if (connection) void refresh();
+else {
+  settings.open = true;
+  message = "Connect your server in Settings.";
+  draw();
+}
 
 async function attachGlasses() {
   const device = await waitForEvenAppBridge();
@@ -159,6 +197,7 @@ async function attachGlasses() {
   }));
   if (result !== 0) throw new Error("Could not open the glasses display.");
   bridge = device;
+  button("scan").hidden = false;
   device.onEvenHubEvent(event => {
     const input = event.textEvent ?? event.sysEvent;
     if (!input) return;
