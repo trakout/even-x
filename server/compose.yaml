@@ -1,0 +1,56 @@
+name: even-x
+services:
+  browser:
+    hostname: even-x-browser
+    image: selenium/standalone-chromium:4.54.0-20261124
+    restart: unless-stopped
+    shm_size: 2gb
+    # The sole browser process starts after this command. Session data stays in
+    # the volume, but Chromium's process/socket links belong to the old boot.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        cd /home/seluser
+        rm -f even-x-profile/SingletonLock even-x-profile/SingletonSocket even-x-profile/SingletonCookie
+        exec /opt/bin/entry_point.sh
+    environment:
+      SE_VNC_NO_PASSWORD: "true"
+      SE_NODE_MAX_SESSIONS: "1"
+      SE_NODE_SESSION_TIMEOUT: "1800"
+      SE_SCREEN_WIDTH: "1000"
+      SE_SCREEN_HEIGHT: "850"
+    volumes:
+      - browser-home:/home/seluser
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:4444/status | grep -q 'nodes'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+  api:
+    build: .
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: "0.0.0.0:8788"
+      PAIR_KEY: ${PAIR_KEY:?Run the installer to generate a pairing key}
+    depends_on:
+      browser:
+        condition: service_healthy
+  web:
+    build:
+      context: .
+      dockerfile: deploy/gateway.Dockerfile
+      additional_contexts:
+        frontend: ../frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8080"
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+volumes:
+  browser-home:

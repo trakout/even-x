@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Following · X</title>
+</head>
+<body>
+  <main>
+    <header><h1>Following</h1><button id="refresh" disabled>Refresh</button></header>
+    <p id="status" role="status">Connecting…</p>
+    <article id="post" hidden><strong id="author"></strong><p id="body"></p></article>
+    <nav id="navigation" hidden><button id="prev">Previous</button><span id="position"></span><button id="next">Next</button></nav>
+    <details id="settings"><summary>Settings</summary>
+      <p>Server <strong id="server"></strong></p>
+      <form id="pair" hidden><label>Pairing key <input id="key" type="password" autocomplete="off" required></label><button>Pair phone</button></form>
+      <button id="signin" disabled>Open X sign-in</button>
+      <p>On the glasses, tap to refresh Following. Swipe to read.</p>
+    </details>
+    <section id="desktop" hidden><header><h2>X sign-in</h2><button id="done">Done</button></header>
+      <p>Sign in to X in your server’s browser below. Tap Done when you see your timeline.</p>
+      <iframe id="screen" title="Private server browser for X sign-in"></iframe>
+    </section>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
