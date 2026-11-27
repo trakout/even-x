@@ -1,13 +1,13 @@
 {
   "package_id": "com.trakout.evenx",
   "edition": "202601",
-  "name": "Even X",
+  "name": "X-Gaze",
   "version": "0.1.0",
   "min_app_version": "2.2.9",
   "min_sdk_version": "0.0.14",
   "entrypoint": "index.html",
   "permissions": [
-    { "name": "network", "desc": "Connects to the paired Even X server to read Following.", "whitelist": [] },
+    { "name": "network", "desc": "Connects to the paired X-Gaze server to read Following.", "whitelist": [] },
     { "name": "camera", "desc": "Scans the pairing QR code displayed by your server." }
   ],
   "supported_languages": ["en"]

@@ -3,23 +3,24 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Following · X</title>
+  <title>Following · X-Gaze</title>
 </head>
 <body>
   <main>
     <header><h1>Following</h1><button id="refresh" disabled>Refresh</button></header>
     <p id="status" role="status">Connecting…</p>
+    <button type="button" id="cancel-request" hidden>Cancel request</button>
     <article id="post" hidden><strong id="author"></strong><p id="body"></p></article>
     <nav id="navigation" hidden><button id="prev">Previous</button><span id="position"></span><button id="next">Next</button></nav>
     <details id="settings"><summary>Settings</summary>
       <form id="pair">
-        <p>Run the Even X installer on your server, then scan its QR or enter the details below.</p>
+        <p id="pair-help">Run the X-Gaze installer on your server, then scan its QR or enter the details below.</p>
         <button type="button" id="scan" hidden>Scan pairing QR</button>
         <label>Server address <input id="address" type="url" placeholder="https://" autocomplete="off" required></label>
         <label>Pairing key <input id="key" type="password" autocomplete="off" required></label>
         <button id="submit-pair">Connect to server</button>
       </form>
-      <div id="connection" hidden><p>Server <strong id="server"></strong></p><button id="forget">Forget server</button></div>
+      <button id="forget" hidden>Forget server</button>
       <button id="signin" disabled>Open X sign-in</button>
       <p>On the glasses, tap to refresh Following. Swipe to read.</p>
     </details>

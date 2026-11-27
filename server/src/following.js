@@ -9,19 +9,37 @@ const tab = [...main.querySelectorAll('[role="tab"]')].find(
   element => visible(element) && element.textContent.trim() === "Following"
 );
 if (!tab) return { state: "wait" };
-const articles = () => [...main.querySelectorAll('article[data-testid="tweet"]')].filter(visible);
+const articles = scope => [...scope.querySelectorAll('article[data-testid="tweet"]')].filter(visible);
 const permalink = entry => entry.querySelector("time")?.closest("a")?.getAttribute("href");
+const previous = window.evenXPreviousFeed;
 if (tab.getAttribute("aria-selected") !== "true") {
-  if (!window.evenXPreviousArticles) {
-    window.evenXPreviousArticles = articles().map(entry => ({ entry, link: permalink(entry) }));
+  if (!previous) {
+    window.evenXPreviousFeed = {
+      entries: articles(main).map(entry => ({ entry, link: permalink(entry) })),
+      empty: main.querySelector('[data-testid="emptyState"]'),
+      loading: false,
+    };
     tab.click();
   }
   return { state: "wait" };
 }
-if (window.evenXPreviousArticles?.some(({ entry, link }) => visible(entry) && permalink(entry) === link) ||
-    [...main.querySelectorAll('[role="progressbar"]')].some(visible)) return { state: "wait" };
-const entries = articles();
-if (!entries.length && !main.querySelector('[data-testid="emptyState"]')) return { state: "wait" };
+const panelId = tab.getAttribute("aria-controls");
+const scope = panelId ? document.getElementById(panelId) : main;
+if (!scope || !visible(scope)) return { state: "wait" };
+if ([...scope.querySelectorAll('[role="progressbar"]')].some(visible)) {
+  if (previous) previous.loading = true;
+  return { state: "wait" };
+}
+const entries = articles(scope);
+const empty = scope.querySelector('[data-testid="emptyState"]');
+if (!entries.length && !(empty && visible(empty))) return { state: "wait" };
+// Some tab switches reuse posts. Wait only while the entire old feed is still on screen.
+if (previous && !panelId && !previous.loading && previous.empty === empty &&
+    previous.entries.length === entries.length &&
+    previous.entries.every(({ entry, link }, i) => entry === entries[i] && link === permalink(entry))) {
+  return { state: "wait" };
+}
+delete window.evenXPreviousFeed;
 const posts = [];
 const seen = new Set();
 for (const entry of entries) {

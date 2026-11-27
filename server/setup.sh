@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Install a private, single-user Even X service. Invoke as the regular host user.
+# Install a private, single-user X-Gaze service. Invoke as the regular host user.
 set -euo pipefail
 umask 077
 
-die() { echo "Even X: $*" >&2; exit 1; }
+die() { echo "X-Gaze: $*" >&2; exit 1; }
 admin() { if [[ $EUID = 0 ]]; then "$@"; else sudo "$@"; fi; }
 docker_cmd() { if $needs_sudo; then sudo docker --host "$endpoint" "$@"; else docker "$@"; fi; }
 
@@ -111,7 +111,7 @@ for cfg in [config, *config.get("Foreground", {}).values()]:
         forward = cfg.get("TCP", {}).get(name.rsplit(":", 1)[1], {}).get("TCPForward")
         if (name.endswith(":" + port) or points_to_gateway(forward) or
                 any(points_to_gateway(h.get("Proxy")) for h in handlers.values())):
-            sys.exit("An existing Funnel would expose Even X publicly. Check your Tailscale routes.")
+            sys.exit("An existing Funnel would expose X-Gaze publicly. Check your Tailscale routes.")
 
 if any(occupied(c) for c in config.get("Foreground", {}).values()):
     sys.exit("A foreground Tailscale listener already uses port 8443.")
@@ -165,7 +165,7 @@ main() {
     [[ $digest =~ ^[a-f0-9]{64}$ ]] || die "Missing or invalid server checksum for $tag."
     source_dir="$state/versions/$digest"
     if [[ ! -d $source_dir ]]; then
-      echo "Downloading the Even X $tag server…"
+      echo "Downloading the X-Gaze $tag server…"
       curl -fsSL --retry 3 "$base/even-x-server.tar.gz" -o "$scratch/server.tar.gz"
       if command -v sha256sum >/dev/null; then sum=$(sha256sum < "$scratch/server.tar.gz")
       else sum=$(shasum -a 256 < "$scratch/server.tar.gz"); fi
@@ -193,12 +193,12 @@ main() {
     if [[ -n $existing_api ]]; then
       local old_key
       old_key=$(docker_cmd inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$existing_api" | sed -n '/^PAIR_KEY=/p')
-      [[ $old_key = "$(<"$state/credentials.env")" ]] || die "The existing Even X server uses a different pairing key. Rerun with its original install user and state directory."
+      [[ $old_key = "$(<"$state/credentials.env")" ]] || die "The existing X-Gaze server uses a different pairing key. Rerun with its original install user and state directory."
     fi
   else
     existing_volume=$(docker_cmd volume ls -q --filter 'name=^even-x_browser-home$')
     if [[ -n $existing_api || -n $existing_volume ]]; then
-      die "Existing Even X data found without its pairing key. Use the original install user or restore $state/credentials.env."
+      die "Existing X-Gaze data found without its pairing key. Use the original install user or restore $state/credentials.env."
     fi
     local key
     key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -207,7 +207,7 @@ main() {
     ln "$scratch/credentials.env" "$state/credentials.env" 2>/dev/null || [[ -f $state/credentials.env ]]
   fi
   local -a project=(compose --project-name even-x --env-file "$state/credentials.env" -f "$source_dir/compose.yaml")
-  echo "Starting Even X. The first install downloads Chromium."
+  echo "Starting X-Gaze. The first install downloads Chromium."
   docker_cmd "${project[@]}" up -d --build --remove-orphans --wait --wait-timeout 240
   if $tailnet; then
     # Recheck after the build in case another administrator changed the routes.
@@ -219,7 +219,7 @@ main() {
       [[ $route = ready ]] || die "Could not verify the private Tailscale route."
     fi
   fi
-  echo "Even X server is ready. Keep the pairing details private."
+  echo "X-Gaze server is ready. Keep the pairing details private."
   docker_cmd "${project[@]}" exec -T api even-x pair "$public_url"
   echo "Rerun the same install command for updates or to show the pairing QR again."
 }

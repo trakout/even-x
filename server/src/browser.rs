@@ -4,6 +4,9 @@ use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod tests;
+
 const UNAVAILABLE: Problem = Problem(
     StatusCode::SERVICE_UNAVAILABLE,
     "The private browser is unavailable. Retry in a moment.",
@@ -62,7 +65,7 @@ impl Browser {
         let session = self.request(Method::POST, "/session", Some(json!({"capabilities":{"alwaysMatch":{
             "browserName":"chrome", "pageLoadStrategy":"eager",
             "timeouts":{"pageLoad":30000},
-            "goog:chromeOptions":{"args":["--user-data-dir=/home/seluser/even-x-profile","--lang=en-US","--window-size=1000,850"],
+            "goog:chromeOptions":{"args":["--user-data-dir=/home/seluser/even-x-profile","--lang=en-US","--start-maximized"],
                                   "prefs":{"intl.accept_languages":"en-US,en","credentials_enable_service":false,"profile.password_manager_enabled":false}}
         }}}))).await?;
         session["sessionId"]

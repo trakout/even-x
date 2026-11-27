@@ -7,10 +7,16 @@ interface Page { post: Post; text: string }
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => element<HTMLButtonElement>(id);
 const settings = element<HTMLDetailsElement>("settings");
+const address = element<HTMLInputElement>("address");
+const key = element<HTMLInputElement>("key");
 let pages: Page[] = [];
 let index = 0;
-let connection = loadConnection();
-let busy = false;
+let connection: Connection | undefined;
+let phone: EvenAppBridge | undefined;
+let pendingRequest: AbortController | undefined;
+let busy = true;
+let restorePhoneOnIdle = false;
+let changedInBrowser = false;
 let message = "Connecting…";
 let bridge: EvenAppBridge | undefined;
 let updates = Promise.resolve();
@@ -18,15 +24,35 @@ let updates = Promise.resolve();
 async function api<T>(target: Pick<Connection, "server"> & { token?: string }, path: string, body: object): Promise<T> {
   const headers = new Headers({ "Content-Type": "application/json" });
   if (target.token) headers.set("Authorization", "Bearer " + target.token);
-  const response = await fetch(new URL("/api/" + path, target.server), {
-    method: "POST", headers, body: JSON.stringify(body), credentials: "omit", redirect: "error",
-  }).catch(() => { throw new Error("Cannot reach this server. Check the address and your private connection."); });
-  if (!response.ok) {
-    if (response.status === 401 && target === connection) forgetServer();
-    const data = await response.json().catch(() => ({}));
-    throw new Error(data.error ?? "Server unavailable. Check the private connection and retry.");
+  const request = new AbortController();
+  pendingRequest = request;
+  button("cancel-request").hidden = false;
+  // Opening the server browser can take longer than pairing on a cold start.
+  const timeout = window.setTimeout(() => request.abort(new Error("Server request timed out. You can retry.")),
+    path === "pair" ? 15_000 : 120_000);
+  try {
+    const response = await fetch(new URL("/api/" + path, target.server), {
+      method: "POST", headers, body: JSON.stringify(body), credentials: "omit", redirect: "error", signal: request.signal,
+    }).catch(() => { throw new Error("Cannot reach this server. Check the address and your private connection."); });
+    if (!response.ok) {
+      if (response.status === 401 && target === connection) {
+        const details = { server: target.server, key: connection.key };
+        showConnection(details);
+        pages = [];
+        index = 0;
+        await saveConnection(details, phone);
+      }
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error ?? "Server unavailable. Check the private connection and retry.");
+    }
+    return await response.json();
+  } catch (error) {
+    throw request.signal.aborted ? request.signal.reason : error;
+  } finally {
+    window.clearTimeout(timeout);
+    pendingRequest = undefined;
+    button("cancel-request").hidden = true;
   }
-  return response.json();
 }
 
 // Bound both the number of lines and the width of unbroken strings on the G2.
@@ -67,11 +93,16 @@ function draw() {
   element("position").textContent = page ? (index + 1) + " / " + pages.length : "";
   button("prev").disabled = index <= 0 || busy;
   button("next").disabled = index >= pages.length - 1 || busy;
-  button("refresh").disabled = button("signin").disabled = !connection || busy;
+  const paired = Boolean(connection?.token);
+  const hasSavedKey = paired && Boolean(connection?.key);
+  button("refresh").disabled = button("signin").disabled = !paired || busy;
   button("submit-pair").disabled = button("scan").disabled = button("forget").disabled = busy;
-  element("pair").hidden = Boolean(connection);
-  element("connection").hidden = !connection;
-  element("server").textContent = connection?.server ?? "";
+  button("forget").hidden = !connection;
+  button("scan").hidden = !phone || hasSavedKey;
+  button("submit-pair").hidden = hasSavedKey;
+  element("pair-help").hidden = Boolean(connection);
+  address.readOnly = busy || Boolean(connection);
+  key.readOnly = busy || hasSavedKey;
   const display = message || (page ? page.post.author + "   " + (index + 1) + "/" + pages.length + "\n\n" + page.text : "Tap to refresh Following");
   const target = bridge;
   if (target) {
@@ -95,8 +126,16 @@ function failure(error: unknown) {
   settings.open = true;
 }
 
+function finishAction() {
+  busy = false;
+  if (restorePhoneOnIdle) {
+    restorePhoneOnIdle = false;
+    void restorePairing();
+  } else draw();
+}
+
 async function refresh() {
-  if (!connection || busy || !element("desktop").hidden) return;
+  if (!connection?.token || busy || !element("desktop").hidden) return;
   busy = true;
   message = "Refreshing Following…";
   draw();
@@ -106,14 +145,15 @@ async function refresh() {
     index = 0;
     message = pages.length ? "" : "No text posts in this batch. Tap to refresh.";
   } catch (error) { failure(error); }
-  finally { busy = false; draw(); }
+  finally { finishAction(); }
 }
 
 button("refresh").onclick = refresh;
+button("cancel-request").onclick = () => pendingRequest?.abort(new Error("Request cancelled."));
 button("prev").onclick = () => move(-1);
 button("next").onclick = () => move(1);
 button("signin").onclick = async () => {
-  if (!connection || busy) return;
+  if (!connection?.token || busy) return;
   busy = true;
   message = "Opening your private browser…";
   draw();
@@ -127,7 +167,7 @@ button("signin").onclick = async () => {
     element("desktop").hidden = false;
     message = "Finish sign-in on your phone.";
   } catch (error) { failure(error); }
-  finally { busy = false; draw(); }
+  finally { finishAction(); }
 };
 button("done").onclick = () => {
   element<HTMLIFrameElement>("screen").src = "about:blank";
@@ -135,60 +175,65 @@ button("done").onclick = () => {
   void refresh();
 };
 
-function forgetServer() {
-  connection = undefined;
-  saveConnection();
-  pages = [];
-  index = 0;
-  message = "Connect your server in Settings.";
-  settings.open = true;
-  draw();
+function showConnection(saved?: Connection) {
+  connection = saved;
+  address.value = saved?.server ?? "";
+  key.value = saved?.key ?? "";
 }
-button("forget").onclick = forgetServer;
-const address = element<HTMLInputElement>("address");
-const key = element<HTMLInputElement>("key");
-button("scan").onclick = async () => {
-  if (!bridge || busy) return;
+async function rememberConnection(saved?: Connection) {
+  const destination = phone;
+  await saveConnection(saved, destination);
+  changedInBrowser = !destination;
+  showConnection(saved);
+}
+button("forget").onclick = async () => {
+  if (busy) return;
   busy = true;
   draw();
   try {
-    const photo = await bridge.captureImageFromCamera();
+    await rememberConnection();
+    pages = [];
+    index = 0;
+    message = "Connect your server in Settings.";
+    settings.open = true;
+  } catch (error) { failure(error); }
+  finally { finishAction(); }
+};
+button("scan").onclick = async () => {
+  if (!phone || busy) return;
+  busy = true;
+  draw();
+  try {
+    const photo = await phone.captureImageFromCamera();
     if (!photo) return;
     const pairing = await readPairingQr(photo);
     address.value = pairing.server;
     key.value = pairing.key;
     message = "Check the server address, then tap Connect to server.";
   } catch (error) { failure(error); }
-  finally { busy = false; draw(); }
+  finally { finishAction(); }
 };
 element<HTMLFormElement>("pair").onsubmit = async event => {
   event.preventDefault();
-  if (busy) return;
+  if (busy || (connection?.token && connection.key)) return;
   busy = true;
   message = "Connecting to your server…";
   draw();
   try {
     const server = serverOrigin(address.value);
-    if (!validKey(key.value.trim())) throw new Error("Enter the pairing key printed by your server.");
-    const { token } = await api<{ token: string }>({ server }, "pair", { key: key.value.trim() });
+    const pairingKey = key.value.trim();
+    if (!validKey(pairingKey)) throw new Error("Enter the pairing key printed by your server.");
+    const { token } = await api<{ token: string }>({ server }, "pair", { key: pairingKey });
     if (!validKey(token)) throw new Error("This server returned an invalid pairing response.");
-    saveConnection({ server, token });
-    connection = { server, token };
-    key.value = "";
+    const saved = { server, key: pairingKey, token };
+    await rememberConnection(saved);
     settings.open = false;
-  } catch (error) { failure(error); }
-  finally { busy = false; draw(); }
-  if (connection) await refresh();
+  } catch (error) { failure(error); return; }
+  finally { finishAction(); }
+  await refresh();
 };
-if (connection) void refresh();
-else {
-  settings.open = true;
-  message = "Connect your server in Settings.";
-  draw();
-}
 
-async function attachGlasses() {
-  const device = await waitForEvenAppBridge();
+async function attachGlasses(device: EvenAppBridge) {
   const result = await device.createStartUpPageContainer(new CreateStartUpPageContainer({
     containerTotalNum: 1, textObject: [new TextContainerProperty({
       containerID: 1, containerName: "reading", xPosition: 8, yPosition: 4,
@@ -197,7 +242,6 @@ async function attachGlasses() {
   }));
   if (result !== 0) throw new Error("Could not open the glasses display.");
   bridge = device;
-  button("scan").hidden = false;
   device.onEvenHubEvent(event => {
     const input = event.textEvent ?? event.sysEvent;
     if (!input) return;
@@ -209,4 +253,41 @@ async function attachGlasses() {
   });
   draw();
 }
-void attachGlasses().catch(() => { element("status").textContent = "Glasses unavailable. The phone reader is ready."; });
+
+async function restorePairing() {
+  busy = true;
+  draw();
+  try {
+    if (phone && changedInBrowser) await rememberConnection(connection);
+    const saved = await loadConnection(phone);
+    if (saved || connection) showConnection(saved);
+    settings.open = !connection?.token;
+    message = connection?.token ? "" : "Connect your server in Settings.";
+  } catch (error) { failure(error); }
+  finally { finishAction(); }
+  if (connection?.token) await refresh();
+}
+
+async function start() {
+  draw();
+  const device = await waitForEvenAppBridge();
+  const host = window as Window & { flutter_inappwebview?: { callHandler?: unknown } };
+  function attachPhone() {
+    phone = device;
+    void attachGlasses(device).catch(() => {
+      if (!message) element("status").textContent = "Glasses unavailable. The phone reader is ready.";
+    });
+  }
+  if (typeof host.flutter_inappwebview?.callHandler === "function") {
+    attachPhone();
+  } else {
+    // Android can inject the native handler after the WebView has loaded.
+    window.addEventListener("flutterInAppWebViewPlatformReady", () => {
+      attachPhone();
+      if (busy) restorePhoneOnIdle = true;
+      else void restorePairing();
+    }, { once: true });
+  }
+  await restorePairing();
+}
+void start().catch(error => { failure(error); finishAction(); });

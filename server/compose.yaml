@@ -18,8 +18,9 @@ services:
       SE_VNC_NO_PASSWORD: "true"
       SE_NODE_MAX_SESSIONS: "1"
       SE_NODE_SESSION_TIMEOUT: "1800"
-      SE_SCREEN_WIDTH: "1000"
-      SE_SCREEN_HEIGHT: "850"
+      # noVNC scales this portrait display to fit the phone's sign-in panel.
+      SE_SCREEN_WIDTH: "412"
+      SE_SCREEN_HEIGHT: "732"
     volumes:
       - browser-home:/home/seluser
     healthcheck:
