@@ -7,7 +7,7 @@
     "dev": "node scripts/dev.mjs",
     "test": "node --test tests/*.test.mjs",
     "build": "tsc --noEmit && vite build --base=./",
-    "package": "npm run build && evenhub pack app.json dist --sdk-ver 0.0.14 -o even-x.ehpk"
+    "package": "npm run build && evenhub pack app.json dist --sdk-ver 0.0.14 -o X-Gaze.ehpk"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.14",
