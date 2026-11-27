@@ -65,6 +65,8 @@ jobs:
         run: |
           sed -i "/^name = \"even-x\"$/{n;s/^version = .*/version = \"${TAG#v}\"/;}" server/Cargo.toml server/Cargo.lock
           cargo test --locked --manifest-path server/Cargo.toml
+          node --test server/browser/portrait.test.mjs
+          docker build -f server/browser/Dockerfile -t even-x-browser-smoke server
           docker buildx build --target binary --output type=local,dest=out server
           mkdir -p "smoke/bin/$ARCH"
           cp out/even-x "smoke/bin/$ARCH/"
@@ -110,14 +112,15 @@ jobs:
             install -Dm755 "binaries/server-$arch/even-x" "bundle/server/bin/$arch/even-x"
           done
           cp server/compose.yaml bundle/server/
+          cp -R server/browser bundle/server/browser
           cp server/deploy/{gateway.Dockerfile,nginx.conf} bundle/server/deploy/
           cp server/deploy/release.Dockerfile bundle/server/Dockerfile
           cp LICENSE bundle/server/
           PAIR_KEY=$(printf '%064d' 0) docker compose -f bundle/server/compose.yaml config -q
           tar -czf release/even-x-server.tar.gz -C bundle server
-          cp frontend/even-x.ehpk server/setup.sh release/
+          cp frontend/X-Gaze.ehpk server/setup.sh release/
           cd release
-          sha256sum even-x-server.tar.gz even-x.ehpk setup.sh > SHA256SUMS
+          sha256sum even-x-server.tar.gz X-Gaze.ehpk setup.sh > SHA256SUMS
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -2,29 +2,36 @@ name: even-x
 services:
   browser:
     hostname: even-x-browser
-    image: selenium/standalone-chromium:4.54.0-20261124
+    build:
+      context: .
+      dockerfile: browser/Dockerfile
     restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
     shm_size: 2gb
-    # The sole browser process starts after this command. Session data stays in
-    # the volume, but Chromium's process/socket links belong to the old boot.
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        cd /home/seluser
-        rm -f even-x-profile/SingletonLock even-x-profile/SingletonSocket even-x-profile/SingletonCookie
-        exec /opt/bin/entry_point.sh
     environment:
-      SE_VNC_NO_PASSWORD: "true"
-      SE_NODE_MAX_SESSIONS: "1"
-      SE_NODE_SESSION_TIMEOUT: "1800"
+      CAMOFOX_BIND_HOST: "0.0.0.0"
+      CAMOFOX_API_KEY: ${PAIR_KEY:?Run the installer to generate a pairing key}
+      CAMOFOX_ACCESS_KEY: ${PAIR_KEY:?Run the installer to generate a pairing key}
+      CAMOFOX_PROFILE_DIR: "/home/node/.camofox/profiles"
+      CAMOFOX_CRASH_REPORT_ENABLED: "false"
+      CAMOFOX_LOCALE: "en-US"
+      CAMOFOX_TIMEZONE: "UTC"
+      MAX_SESSIONS: "1"
+      MAX_TABS_PER_SESSION: "1"
+      SESSION_TIMEOUT_MS: "1800000"
+      TAB_INACTIVITY_MS: "1800000"
+      BROWSER_IDLE_TIMEOUT_MS: "1800000"
+      ENABLE_VNC: "1"
+      # Only nginx exposes noVNC, behind the existing short-lived ticket.
+      VNC_BIND: "0.0.0.0"
+      NOVNC_PORT: "7900"
       # noVNC scales this portrait display to fit the phone's sign-in panel.
-      SE_SCREEN_WIDTH: "412"
-      SE_SCREEN_HEIGHT: "732"
+      VNC_RESOLUTION: "412x732"
     volumes:
-      - browser-home:/home/seluser
+      - camofox-home:/home/node/.camofox
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:4444/status | grep -q 'nodes'"]
+      test: ["CMD", "node", "-e", "fetch('http://localhost:9377/health').then(async r=>{if(!r.ok || !(await r.json()).ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 15
@@ -34,6 +41,7 @@ services:
     environment:
       LISTEN_ADDR: "0.0.0.0:8788"
       PAIR_KEY: ${PAIR_KEY:?Run the installer to generate a pairing key}
+      CAMOFOX_API_KEY: ${PAIR_KEY:?Run the installer to generate a pairing key}
     depends_on:
       browser:
         condition: service_healthy
@@ -52,4 +60,6 @@ services:
       timeout: 4s
       retries: 10
 volumes:
+  # Retain old Chromium data for rollback; Firefox starts a separate profile.
   browser-home:
+  camofox-home:

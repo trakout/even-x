@@ -12,7 +12,11 @@ printf '%s\n' "$*" >> "$MOCK_STATE/docker.log"
 case "$1" in
   context) echo unix:///mock/docker.sock;;
   ps) if [ -f "$MOCK_STATE/api.env" ]; then echo api; fi;;
-  volume) if [ -f "$MOCK_STATE/volume" ]; then echo even-x_browser-home; fi;;
+  volume)
+    if [ -f "$MOCK_STATE/volume" ]; then
+      name=$(cat "$MOCK_STATE/volume")
+      case "$*" in *"name=^$name$"*) echo "$name";; esac
+    fi;;
   inspect) cat "$MOCK_STATE/api.env";;
   compose)
     case "$*" in
@@ -130,9 +134,11 @@ cmp "$work/original" "$work/api.env"
 
 # A leftover browser volume is user data even after the containers are gone.
 mv "$work/api.env" "$work/api.saved"
-touch "$work/volume"
-if EVEN_X_HOME="$work/empty" bash "$server_dir/install.sh" --url https://reader.example.test > "$work/error" 2>&1; then exit 1; fi
-test ! -e "$work/empty/credentials.env"
+for volume in even-x_browser-home even-x_camofox-home; do
+  printf '%s\n' "$volume" > "$work/volume"
+  if EVEN_X_HOME="$work/empty" bash "$server_dir/install.sh" --url https://reader.example.test > "$work/error" 2>&1; then exit 1; fi
+  test ! -e "$work/empty/credentials.env"
+done
 mv "$work/api.saved" "$work/api.env"
 rm "$work/volume"
 if DOCKER_CONTEXT='' DOCKER_HOST=ssh://other-host bash "$server_dir/install.sh" --url https://reader.example.test > "$work/error" 2>&1; then exit 1; fi

@@ -1,0 +1,13 @@
+{
+  "name": "even-x-browser",
+  "private": true,
+  "version": "0.1.0",
+  "dependencies": {
+    "@askjo/camofox-browser": "1.19.0"
+  },
+  "overrides": {
+    "playwright-core": "1.62.1",
+    "glob": "14.0.4",
+    "minimatch": "11.0.5"
+  }
+}

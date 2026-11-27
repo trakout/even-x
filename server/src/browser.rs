@@ -23,7 +23,8 @@ const HOME: &str = "https://x.com/home";
 
 pub struct Browser {
     client: Client,
-    grid: String,
+    base_url: String,
+    api_key: String,
 }
 
 impl Browser {
@@ -33,12 +34,19 @@ impl Browser {
                 .timeout(Duration::from_secs(45))
                 .build()
                 .unwrap(),
-            grid: std::env::var("WEBDRIVER_URL").unwrap_or_else(|_| "http://browser:4444".into()),
+            base_url: std::env::var("CAMOFOX_URL").unwrap_or_else(|_| "http://browser:9377".into()),
+            api_key: std::env::var("CAMOFOX_API_KEY").unwrap_or_default(),
         }
     }
 
     async fn request(&self, method: Method, path: &str, data: Option<Value>) -> Result<Value> {
-        let request = self.client.request(method, format!("{}{path}", self.grid));
+        let request = self
+            .client
+            .request(
+                method,
+                format!("{}{path}", self.base_url.trim_end_matches('/')),
+            )
+            .bearer_auth(&self.api_key);
         let request = if let Some(data) = data {
             request.json(&data)
         } else {
@@ -48,38 +56,46 @@ impl Browser {
         if !response.status().is_success() {
             return Err(UNAVAILABLE);
         }
-        let body: Value = response.json().await.map_err(|_| UNAVAILABLE)?;
-        body.get("value").cloned().ok_or(UNAVAILABLE)
+        response.json().await.map_err(|_| UNAVAILABLE)
     }
 
-    async fn session(&self) -> Result<String> {
-        // This grid has exactly one slot. Reattach when the API container restarts.
-        let status = self.request(Method::GET, "/status", None).await?;
-        if let Some(nodes) = status["nodes"].as_array() {
-            for slot in nodes.iter().filter_map(|n| n["slots"].as_array()).flatten() {
-                if let Some(id) = slot["session"]["sessionId"].as_str() {
-                    return Ok(id.to_owned());
-                }
-            }
+    async fn home_tab(&self) -> Result<String> {
+        // Stable user/group identifiers reattach after API restarts and let
+        // Camofox's persistence plugin restore the same user's login.
+        let status = self
+            .request(Method::GET, "/tabs?userId=even-x", None)
+            .await?;
+        let tabs = status["tabs"].as_array().ok_or(UNAVAILABLE)?;
+        if let Some(tab) = tabs.iter().find(|tab| tab["listItemId"] == "following") {
+            let id = tab["tabId"].as_str().ok_or(UNAVAILABLE)?;
+            self.request(
+                Method::POST,
+                &format!("/tabs/{id}/navigate"),
+                Some(json!({"userId":"even-x","url":HOME})),
+            )
+            .await?;
+            return Ok(id.to_owned());
         }
-        let session = self.request(Method::POST, "/session", Some(json!({"capabilities":{"alwaysMatch":{
-            "browserName":"chrome", "pageLoadStrategy":"eager",
-            "timeouts":{"pageLoad":30000},
-            "goog:chromeOptions":{"args":["--user-data-dir=/home/seluser/even-x-profile","--lang=en-US","--start-maximized"],
-                                  "prefs":{"intl.accept_languages":"en-US,en","credentials_enable_service":false,"profile.password_manager_enabled":false}}
-        }}}))).await?;
-        session["sessionId"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or(UNAVAILABLE)
+        let tab = self
+            .request(
+                Method::POST,
+                "/tabs",
+                Some(json!({
+                    "userId":"even-x", "sessionKey":"following", "url":HOME
+                })),
+            )
+            .await?;
+        tab["tabId"].as_str().map(str::to_owned).ok_or(UNAVAILABLE)
     }
 
     pub async fn open_home(&self) -> Result<String> {
-        let id = self.session().await?;
+        let id = self.home_tab().await?;
         self.request(
             Method::POST,
-            &format!("/session/{id}/url"),
-            Some(json!({"url":HOME})),
+            &format!("/tabs/{id}/viewport"),
+            Some(json!({
+                "userId":"even-x", "width":412, "height":640
+            })),
         )
         .await?;
         Ok(id)
@@ -92,17 +108,15 @@ impl Browser {
             let page = self
                 .request(
                     Method::POST,
-                    &format!("/session/{id}/execute/sync"),
-                    Some(json!({"script":include_str!("following.js"),"args":[]})),
+                    &format!("/tabs/{id}/evaluate"),
+                    Some(json!({"userId":"even-x", "expression":format!("(() => {{\n{}\n}})()", include_str!("following.js"))})),
                 )
                 .await?;
+            let page = page.get("result").ok_or(UNAVAILABLE)?;
             match page["state"].as_str() {
                 Some("ready") => {
-                    // A normal Chromium exit flushes the persistent profile and
-                    // frees its memory between glasses refreshes.
-                    let _ = self
-                        .request(Method::DELETE, &format!("/session/{id}"), None)
-                        .await;
+                    // Keep the phone sign-in tab alive. Camofox checkpoints storage
+                    // on session teardown and graceful server shutdown.
                     return Ok(page["posts"].clone());
                 }
                 Some("login") => return Err(SIGN_IN),

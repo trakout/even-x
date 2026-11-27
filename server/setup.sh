@@ -196,7 +196,7 @@ main() {
       [[ $old_key = "$(<"$state/credentials.env")" ]] || die "The existing X-Gaze server uses a different pairing key. Rerun with its original install user and state directory."
     fi
   else
-    existing_volume=$(docker_cmd volume ls -q --filter 'name=^even-x_browser-home$')
+    existing_volume=$(docker_cmd volume ls -q --filter 'name=^even-x_browser-home$' --filter 'name=^even-x_camofox-home$')
     if [[ -n $existing_api || -n $existing_volume ]]; then
       die "Existing X-Gaze data found without its pairing key. Use the original install user or restore $state/credentials.env."
     fi
@@ -207,7 +207,7 @@ main() {
     ln "$scratch/credentials.env" "$state/credentials.env" 2>/dev/null || [[ -f $state/credentials.env ]]
   fi
   local -a project=(compose --project-name even-x --env-file "$state/credentials.env" -f "$source_dir/compose.yaml")
-  echo "Starting X-Gaze. The first install downloads Chromium."
+  echo "Starting X-Gaze. The first install downloads Camofox and its Camoufox browser."
   docker_cmd "${project[@]}" up -d --build --remove-orphans --wait --wait-timeout 240
   if $tailnet; then
     # Recheck after the build in case another administrator changed the routes.

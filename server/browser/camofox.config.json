@@ -1,0 +1,7 @@
+{
+  "plugins": {
+    "persistence": { "enabled": true },
+    "portrait": { "enabled": true },
+    "vnc": { "enabled": true, "resolution": "412x732" }
+  }
+}

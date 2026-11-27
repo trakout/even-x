@@ -21,7 +21,29 @@ The Even Hub store release is in development. Once available, set it up in this 
 ## Frontend development
 
 From `frontend/`, run `npm ci` once. Use `npm run dev` to open the Even simulator with live reload and `npm run build` to type-check and build with Vite.
-Run `npm test` with Google Chrome installed to check pairing and feed reading.
+Run `npm test` with Google Chrome installed to check pairing and feed reading. Chrome is only the frontend test runner; the server uses Camofox (Camoufox/Firefox).
+
+## Private browser
+
+The server builds a pinned Camofox container with Xvfb, x11vnc and noVNC. The existing phone sign-in flow and short-lived desktop tickets are unchanged. Neither the browser API nor native VNC is published to the host. The gateway remains bound to localhost for private HTTPS access through Tailscale.
+
+Upgrading from Chromium requires signing into X again. Camofox stores cookies and localStorage in a separate `camofox-home` volume; the old `browser-home` volume is left untouched for rollback. Graceful container shutdown checkpoints the new session; use `docker compose stop` rather than force-killing it. Recent changes can be lost on a hard crash before a checkpoint.
+
+The browser's Playwright version is pinned because newer Firefox protocol fields can break Camoufox. The `portrait` launch plugin removes fixed window-dimension spoofing, which otherwise causes portrait viewport resizing to hang. Keep its test and the real VNC smoke test when updating browser dependencies.
+
+From the repository root, run `cargo test --locked --manifest-path server/Cargo.toml`, `node --test server/browser/portrait.test.mjs`, and `bash server/tests/installer.sh`.
+
+For an isolated Docker integration test (requires port 8787 free, frontend test dependencies, Chrome, and internet access):
+
+```sh
+PAIR_KEY=$(printf '%064d' 0) docker compose -p even-x-camofox-test -f server/compose.yaml up -d --build --wait
+node server/tests/browser-smoke.mjs
+PAIR_KEY=$(printf '%064d' 0) docker compose -p even-x-camofox-test -f server/compose.yaml down -v
+```
+
+This disposable stack uses a public test key: never sign into a real account in it. The smoke test opens X's public sign-in page, tests keyboard input through noVNC on a local fixture, runs the Following extractor against fixture posts in Camoufox, and verifies cookie/localStorage restoration and API restart behavior. An authenticated X feed and the installed phone app still require an account/device acceptance test.
+
+## Releases
 
 To publish a release, run **Actions → Release → Run workflow** on `master`. The first run creates `v0.1.0`. Later runs default to a minor bump, with patch and major available. The workflow publishes the Even Hub package and Linux server bundle together.
 
