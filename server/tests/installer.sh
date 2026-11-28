@@ -23,6 +23,11 @@ case "$1" in
       *" up -d "*)
         test -z "${PAIR_KEY+x}" || exit 1
         test ! -f "$MOCK_STATE/fail-compose" || exit 1
+        # Model a stuck service that Compose's normal change detection retains.
+        # Every install must explicitly converge all services, not only the API.
+        case "$*" in
+          *" --force-recreate "*) rm -f "$MOCK_STATE/stale-browser";;
+        esac
         cp "$EVEN_X_HOME/credentials.env" "$MOCK_STATE/api.env";;
     esac;;
 esac
@@ -67,7 +72,12 @@ test -s "$work/data/credentials.env"
 cp "$work/data/credentials.env" "$work/original"
 cp "$work/serve.json" "$work/ready.json"
 grep -q 'existing app' "$work/ready.json"
+touch "$work/stale-browser"
 bash "$server_dir/install.sh" --tailscale >/dev/null
+if [[ -f $work/stale-browser ]]; then
+  echo "Installer retained a stale browser instead of recreating the stack" >&2
+  exit 1
+fi
 cmp "$work/original" "$work/data/credentials.env"
 cmp "$work/ready.json" "$work/serve.json"
 test "$(wc -l < "$work/serve.calls" | tr -d ' ')" = 1
@@ -201,7 +211,9 @@ for invalid in 'https://github.com/trakout/even-x/releases' 'https://github.com/
 done
 cmp "$work/before-release-error.log" "$work/docker.log"
 echo 'https://github.com/trakout/even-x/releases/tag/v0.2.0' > "$work/latest"
+touch "$work/stale-browser"
 bash -s -- --url https://reader.example.test < "$server_dir/install.sh" >/dev/null
+test ! -f "$work/stale-browser"
 test "$(find "$work/data/versions" -name compose.yaml | wc -l | tr -d ' ')" = 2
 cmp "$work/original" "$work/data/credentials.env"
 cmp "$work/before-url.log" "$work/tailscale.log"

@@ -29,6 +29,12 @@
       <iframe id="screen" title="Private server browser for X sign-in"></iframe>
     </section>
   </main>
+  <dialog id="qr-scanner" aria-labelledby="qr-title">
+    <h2 id="qr-title">Scan pairing QR</h2>
+    <p role="status">Point the camera at the installer’s QR code. Scanning is automatic.</p>
+    <video autoplay muted playsinline aria-label="Live pairing camera"></video>
+    <button type="button">Cancel scan</button>
+  </dialog>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

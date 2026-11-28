@@ -61,7 +61,7 @@ test("the deadline covers a response that stalls after headers, and retry keeps 
   await page.getByText("Recovered", { exact: true }).waitFor();
 });
 
-test("the phone can open its pairing camera when the glasses display is unavailable", async () => {
+test("live pairing decodes frames and closes without a shutter or automatic connection", async () => {
   let cameraCalls = 0;
   await page.exposeFunction("evenHost", payload => {
     switch (JSON.parse(payload).method) {
@@ -70,15 +70,136 @@ test("the phone can open its pairing camera when the glasses display is unavaila
       case "captureImageFromCamera": cameraCalls++; return null;
     }
   });
-  await page.addInitScript(() => {
+  const matrix = JSON.parse(await readFile(new URL("./pairing-qr.json", import.meta.url), "utf8"));
+  await page.addInitScript(matrix => {
     window.flutter_inappwebview = { callHandler: (_name, payload) => window.evenHost(payload) };
-  });
+    window.stops = 0;
+    window.frames = 0;
+    window.liveCalls = [];
+    const track = new EventTarget();
+    track.stop = () => window.stops++;
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async constraints => {
+      window.liveCalls.push(constraints);
+      return { getTracks: () => [track] };
+    } });
+    Object.defineProperties(HTMLVideoElement.prototype, {
+      srcObject: { configurable: true, writable: true, value: null },
+      videoWidth: { get: () => matrix.length * 5 },
+      videoHeight: { get: () => matrix.length * 5 },
+      readyState: { get: () => 4 },
+      play: { value: async () => {} },
+      pause: { value: () => {} },
+    });
+    // Real canvas pixels and real jsQR; only camera hardware is simulated.
+    CanvasRenderingContext2D.prototype.drawImage = function () {
+      window.frames++;
+      this.fillStyle = "white";
+      this.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      if (window.frames < 3) return;
+      this.fillStyle = "black";
+      matrix.forEach((row, y) => [...row].forEach((bit, x) => {
+        if (bit === "1") this.fillRect(x * 5, y * 5, 5, 5);
+      }));
+    };
+  }, matrix);
   await page.goto(vite.resolvedUrls.local[0]);
   const scan = page.getByRole("button", { name: "Scan pairing QR" });
   await scan.click();
   await page.waitForFunction(() => !document.querySelector("#scan").disabled);
-  assert.equal(cameraCalls, 1);
+  await page.getByText("Check the server address, then tap Connect to server.").waitFor();
+  assert.equal(cameraCalls, 0);
+  assert.equal(await page.locator("#address").inputValue(), saved.server);
+  assert.equal(await page.locator("#key").inputValue(), saved.key);
+  assert.equal(await page.locator("#qr-scanner").isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => ({ stops, liveCalls })), {
+    stops: 1, liveCalls: [{ audio: false, video: { facingMode: { ideal: "environment" } } }],
+  });
+  assert.equal(await page.evaluate(() => localStorage.getItem("even-x.connection")), null);
   assert.ok(await page.locator("#address").isEditable());
+});
+
+async function openScanner(mode = "active") {
+  await page.goto(vite.resolvedUrls.local[0]);
+  await page.evaluate(async mode => {
+    const { scanPairingQr } = await import("/src/scanner.ts");
+    window.stops = 0;
+    window.track = new EventTarget();
+    window.track.stop = () => window.stops++;
+    window.camera = { getTracks: () => [window.track] };
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: () => {
+      if (mode === "denied") return Promise.reject(new DOMException("Denied", "NotAllowedError"));
+      if (mode === "pending") return new Promise(resolve => { window.grant = () => resolve(window.camera); });
+      return Promise.resolve(window.camera);
+    } });
+    if (mode === "unsupported") Object.defineProperty(navigator, "mediaDevices", { value: undefined });
+    if (mode === "canvas-error") HTMLCanvasElement.prototype.getContext = () => null;
+    Object.defineProperty(HTMLVideoElement.prototype, "srcObject", { writable: true, value: null });
+    HTMLVideoElement.prototype.play = async () => {
+      if (mode === "play-error") throw new Error("Playback failed");
+    };
+    window.scanResult = "pending";
+    window.scanPromise = scanPairingQr(document.querySelector("#qr-scanner"))
+      .then(result => { window.scanResult = result ?? "cancelled"; })
+      .catch(error => { window.scanResult = error.message; });
+  }, mode);
+}
+
+test("camera termination closes the scanner with manual pairing guidance", async () => {
+  await openScanner();
+  await page.evaluate(() => window.track.dispatchEvent(new Event("ended")));
+  await page.waitForFunction(() => window.scanResult !== "pending");
+  assert.match(await page.evaluate(() => window.scanResult), /enter the server address and pairing key manually/);
+  assert.equal(await page.evaluate(() => window.stops), 1);
+});
+
+for (const action of ["cancel", "escape", "pagehide"]) {
+  test(`${action} closes live camera and stops its stream`, async () => {
+    await openScanner();
+    if (action === "cancel") await page.getByRole("button", { name: "Cancel scan" }).click();
+    if (action === "escape") await page.keyboard.press("Escape");
+    if (action === "pagehide") await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await page.waitForFunction(() => window.scanResult === "cancelled");
+    assert.equal(await page.locator("#qr-scanner").isVisible(), false);
+    assert.equal(await page.evaluate(() => window.stops), 1);
+    assert.equal(await page.locator("#qr-scanner video").evaluate(video => video.srcObject), null);
+  });
+}
+
+test("cancelling pending permission releases UI immediately and stops a late stream", async () => {
+  await openScanner("pending");
+  await page.getByRole("button", { name: "Cancel scan" }).click();
+  await page.waitForFunction(() => window.scanResult === "cancelled");
+  await page.evaluate(() => window.grant());
+  await page.waitForFunction(() => window.stops === 1);
+  assert.equal(await page.locator("#qr-scanner").isVisible(), false);
+});
+
+for (const mode of ["denied", "unsupported", "play-error", "canvas-error"]) {
+  test(`${mode} closes the scanner with actionable manual pairing guidance`, async () => {
+    await openScanner(mode);
+    await page.waitForFunction(() => window.scanResult !== "pending");
+    assert.match(await page.evaluate(() => window.scanResult), /Allow camera access.*enter the server address and pairing key manually/);
+    assert.equal(await page.locator("#qr-scanner").isVisible(), false);
+    assert.equal(await page.evaluate(() => window.stops), ["denied", "unsupported"].includes(mode) ? 0 : 1);
+  });
+}
+
+test("pairing QR rejects malformed data, insecure URLs and invalid keys", async () => {
+  await page.goto(vite.resolvedUrls.local[0]);
+  const rejected = await page.evaluate(async () => {
+    const { parsePairingQr } = await import("/src/pairing.ts");
+    const valid = { server: "https://reader.example.test", key: "12".repeat(32) };
+    return ["not json", "null", ...[
+      { ...valid, key: "short" }, { ...valid, key: "g".repeat(64) },
+      { ...valid, server: "http://reader.example.test" },
+      { ...valid, server: "https://user:pass@reader.example.test" },
+      { ...valid, server: "https://reader.example.test/path" },
+      { ...valid, server: "https://reader.example.test?query" },
+    ].map(JSON.stringify)].map(value => {
+      try { parsePairingQr(value); return false; } catch { return true; }
+    });
+  });
+  assert.ok(rejected.every(Boolean));
 });
 
 async function showFeed() {

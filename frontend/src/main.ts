@@ -1,6 +1,7 @@
 import { CreateStartUpPageContainer, OsEventTypeList, TextContainerProperty, TextContainerUpgrade, waitForEvenAppBridge, type EvenAppBridge } from "@evenrealities/even_hub_sdk";
 import "./style.css";
-import { loadConnection, readPairingQr, saveConnection, serverOrigin, validKey, type Connection } from "./pairing";
+import { loadConnection, saveConnection, serverOrigin, validKey, type Connection } from "./pairing";
+import { scanPairingQr } from "./scanner";
 
 interface Post { id: string; author: string; text: string }
 interface Page { post: Post; text: string }
@@ -204,9 +205,8 @@ button("scan").onclick = async () => {
   busy = true;
   draw();
   try {
-    const photo = await phone.captureImageFromCamera();
-    if (!photo) return;
-    const pairing = await readPairingQr(photo);
+    const pairing = await scanPairingQr(element<HTMLDialogElement>("qr-scanner"));
+    if (!pairing) { message = "Scan cancelled. You can enter the pairing details manually."; return; }
     address.value = pairing.server;
     key.value = pairing.key;
     message = "Check the server address, then tap Connect to server.";

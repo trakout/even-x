@@ -1,5 +1,4 @@
-import type { AppImageAsset, EvenAppBridge } from "@evenrealities/even_hub_sdk";
-import jsQR from "jsqr";
+import type { EvenAppBridge } from "@evenrealities/even_hub_sdk";
 
 export interface Connection { server: string; key?: string; token?: string }
 export type PairingStorage = Pick<EvenAppBridge, "getLocalStorage" | "setLocalStorage">;
@@ -55,21 +54,9 @@ export async function saveConnection(connection: Connection | undefined, storage
   }
 }
 
-export async function readPairingQr(photo: AppImageAsset): Promise<{ server: string; key: string }> {
-  const img = new Image();
-  img.src = photo.base64.startsWith("data:") ? photo.base64 : `data:${photo.mimeType};base64,${photo.base64}`;
-  await img.decode();
-  const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(img.width * scale));
-  canvas.height = Math.max(1, Math.round(img.height * scale));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Enter the server address and pairing key manually.");
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const code = jsQR(pixels.data, pixels.width, pixels.height);
+export function parsePairingQr(value: string): { server: string; key: string } {
   let data;
-  try { data = JSON.parse(code?.data ?? ""); } catch { /* Show pairing instructions below. */ }
+  try { data = JSON.parse(value); } catch { /* Invalid QR; keep scanning. */ }
   if (typeof data?.server !== "string" || !validKey(data.key)) {
     throw new Error("Scan the pairing QR printed by the X-Gaze server installer.");
   }

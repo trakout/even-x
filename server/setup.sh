@@ -208,7 +208,10 @@ main() {
   fi
   local -a project=(compose --project-name even-x --env-file "$state/credentials.env" -f "$source_dir/compose.yaml")
   echo "Starting X-Gaze. The first install downloads Camofox and its Camoufox browser."
-  docker_cmd "${project[@]}" up -d --build --remove-orphans --wait --wait-timeout 240
+  # Reconcile the whole stack, including an unchanged but stuck browser. Merely
+  # building images does not guarantee that Compose replaces every container.
+  # Recreate gracefully: retain the named browser volume and the saved key.
+  docker_cmd "${project[@]}" up -d --build --force-recreate --remove-orphans --wait --wait-timeout 240
   if $tailnet; then
     # Recheck after the build in case another administrator changed the routes.
     route=$(serve_route)
