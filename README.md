@@ -49,6 +49,8 @@ Sign-in explicitly activates the API-controlled X tab so noVNC does not show a d
 
 ## Releases
 
-To publish a release, run **Actions → Release → Run workflow** on `master`. The first run creates `v0.1.0`. Later runs default to a minor bump, with patch and major available. The workflow publishes the Even Hub package and Linux server bundle together.
+To publish a GitHub release, run **Actions → Release → Run workflow** on `master`. The first run creates `v0.1.0`. Later runs default to a minor bump, with patch and major available. The workflow publishes the `.ehpk` package and Linux server bundle to GitHub only.
+
+After the workflow succeeds, run `./scripts/publish-evenhub.sh` locally. Install prerequisites with `npm ci --prefix frontend`, authenticate GitHub CLI with `gh auth login`, and sign into Even Hub with `./frontend/node_modules/.bin/evenhub login`. The script downloads `X-Gaze.ehpk` from the latest GitHub release, uploads it using your local Even Hub session, and deletes its temporary downloads on success or failure. It does not delete the GitHub release or your credentials, and needs no GitHub Actions Even Hub secret. An already-uploaded version succeeds only if the downloaded Even Hub package is identical. Run the offline shell tests with `python3 scripts/test-publish-evenhub.py`.
 
 Store networking still needs an installed-app test against a user's private server. Even documents exact origins, while Message Lens declares a wildcard and connects directly to a user-entered Tailscale address. [Even networking guide](https://hub.evenrealities.com/docs/build/networking) · [Message Lens manifest](https://github.com/thibautrey/even-messages/blob/main/app.json) · [Message Lens setup](https://github.com/thibautrey/even-messages/blob/main/docs/TAILSCALE_SETUP.md)
