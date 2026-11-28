@@ -9,6 +9,10 @@ on:
         type: choice
         default: minor
         options: [minor, patch, major]
+      upload_to_evenhub:
+        description: Upload to Even Hub
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -133,3 +137,62 @@ jobs:
           fi
           gh release upload "$TAG" release/* --clobber
           gh release edit "$TAG" --draft=false --latest
+
+  evenhub:
+    name: Upload to Even Hub
+    needs: [version, publish]
+    # A rerun skips publishing if this run already published its GitHub release.
+    if: >-
+      ${{ !cancelled() && inputs.upload_to_evenhub &&
+          needs.version.result == 'success' &&
+          (needs.publish.result == 'success' ||
+           (needs.publish.result == 'skipped' && needs.version.outputs.state == 'published')) }}
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the pinned Even Hub CLI
+        run: npm ci --ignore-scripts --omit=optional
+      - name: Download the published package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern X-Gaze.ehpk --dir "$RUNNER_TEMP"
+      - name: Upload private build
+        shell: bash
+        env:
+          EVENHUB_CREDENTIALS: ${{ secrets.EVENHUB_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          : "${EVENHUB_CREDENTIALS:?Set the EVENHUB_CREDENTIALS Actions secret from your Even Hub credentials.yaml}"
+          umask 077
+          config_dir=$(mktemp -d "$RUNNER_TEMP/evenhub.XXXXXXXX")
+          trap 'rm -rf -- "$config_dir"' EXIT
+          export XDG_CONFIG_HOME="$config_dir"
+          mkdir "$config_dir/evenhub"
+          printf '%s\n' "$EVENHUB_CREDENTIALS" > "$config_dir/evenhub/credentials.yaml"
+          unset EVENHUB_CREDENTIALS
+
+          package="$RUNNER_TEMP/X-Gaze.ehpk"
+          cli=./node_modules/.bin/evenhub
+          status=0
+          "$cli" upload "$package" -m "X-Gaze $TAG" || status=$?
+          if [[ "$status" != 4 ]]; then exit "$status"; fi
+
+          # A retry may find that the previous upload already reached Even Hub.
+          "$cli" download "${TAG#v}" -o "$config_dir/existing.ehpk"
+          if ! cmp -s "$package" "$config_dir/existing.ehpk"; then
+            echo "Even Hub already has a different package for $TAG." >&2
+            exit 1
+          fi
+          echo "Even Hub already has the identical package for $TAG."
