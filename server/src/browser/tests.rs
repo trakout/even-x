@@ -7,6 +7,172 @@ use axum::{
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]
+async fn sign_in_activates_the_tracked_tab_for_vnc() {
+    let activated = Arc::new(Mutex::new(false));
+    let recorded = activated.clone();
+    let router = existing_tab().layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let recorded = recorded.clone();
+            async move {
+                if request.uri().path().ends_with("/activate") {
+                    *recorded.lock().unwrap() = true;
+                }
+                next.run(request).await
+            }
+        },
+    ));
+    let (browser, server) = serve(router).await;
+    assert!(browser.open_home().await.is_ok());
+    assert!(
+        *activated.lock().unwrap(),
+        "API tab must be the window visible through VNC"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn following_deadline_covers_stalled_tab_lookup() {
+    let router = Router::new().route(
+        "/tabs",
+        get(|| async { std::future::pending::<Json<Value>>().await }),
+    );
+    let (browser, server) = serve(router).await;
+    let mut browser = browser;
+    browser.operation_timeout = Duration::from_millis(100);
+    let result = tokio::time::timeout(Duration::from_secs(2), browser.following()).await;
+    server.abort();
+    let error = result
+        .expect("refresh must have its own total deadline")
+        .expect_err("timeout error");
+    assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+    assert!(error.1.contains("timed out"));
+}
+
+#[tokio::test]
+async fn setup_deadline_covers_stalled_viewport() {
+    let router = tab_routes().route(
+        "/tabs/reader/viewport",
+        post(|| async { std::future::pending::<Json<Value>>().await }),
+    );
+    let (mut browser, server) = serve(router).await;
+    browser.operation_timeout = Duration::from_millis(100);
+    let result = tokio::time::timeout(Duration::from_secs(2), browser.open_home()).await;
+    server.abort();
+    let error = result
+        .expect("setup must have its own total deadline")
+        .expect_err("timeout error");
+    assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+}
+
+#[tokio::test]
+async fn following_deadline_is_shared_across_setup_and_evaluation() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let router = existing_tab()
+        .route(
+            "/tabs/reader/evaluate",
+            post(|| async { Json(json!({"result":{"state":"ready","posts":[]}})) }),
+        )
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(request.uri().path().to_owned());
+                    // Each individual request is below the budget; their sum is not.
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    next.run(request).await
+                }
+            },
+        ));
+    let (mut browser, server) = serve(router).await;
+    browser.operation_timeout = Duration::from_millis(500);
+    let result = tokio::time::timeout(Duration::from_secs(2), browser.following()).await;
+    server.abort();
+    let error = result
+        .expect("bounded refresh")
+        .expect_err("cumulative time must exhaust the budget");
+    assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "/tabs",
+            "/tabs/reader/navigate",
+            "/tabs/reader/viewport",
+            "/tabs/reader/evaluate"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stalled_evaluation_returns_json_timeout_and_releases_refresh_lock() {
+    use axum::{
+        extract::State,
+        http::{header, HeaderMap},
+        response::IntoResponse,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stalled = Arc::new(AtomicBool::new(true));
+    let evaluating = stalled.clone();
+    let router = existing_tab().route(
+        "/tabs/reader/evaluate",
+        post(move || {
+            let evaluating = evaluating.clone();
+            async move {
+                if evaluating.swap(false, Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                Json(json!({"result":{"state":"ready","posts":[{"id":"recovered"}]}}))
+            }
+        }),
+    );
+    let (mut browser, server) = serve(router).await;
+    browser.operation_timeout = Duration::from_millis(100);
+    let app = Arc::new(crate::App {
+        key: "test-key".into(),
+        reader: "reader-token".into(),
+        desktop: tokio::sync::Mutex::new(None),
+        browser: tokio::sync::Mutex::new(browser),
+    });
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        "Bearer reader-token".parse().unwrap(),
+    );
+    let first = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::following(State(app.clone()), headers.clone()),
+    )
+    .await;
+    let response = match first.expect("handler must return before phone timeout") {
+        Ok(_) => panic!("stalled evaluation must time out"),
+        Err(error) => error.into_response(),
+    };
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    let body = axum::body::to_bytes(response.into_body(), 2048)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["error"],
+        "The private browser timed out. Retry in a moment."
+    );
+    assert!(!stalled.load(Ordering::SeqCst));
+    assert!(
+        app.browser.try_lock().is_ok(),
+        "timeout must release the handler lock"
+    );
+    let second = crate::following(State(app), headers)
+        .await
+        .ok()
+        .expect("retry must not be busy or poisoned");
+    assert_eq!(second.0["posts"][0]["id"], "recovered");
+    server.abort();
+}
+
+#[tokio::test]
 async fn following_preserves_sign_in_and_not_ready_errors() {
     for (state, expected) in [
         ("login", SIGN_IN),
@@ -19,7 +185,7 @@ async fn following_preserves_sign_in_and_not_ready_errors() {
         );
         let (browser, server) = serve(router).await;
         let started = Instant::now();
-        let error = browser.following().await.err().expect("must report error");
+        let error = browser.following().await.expect_err("must report error");
         assert_eq!((error.0, error.1), (expected.0, expected.1));
         if state == "wait" {
             assert!(started.elapsed() >= Duration::from_secs(18));
@@ -43,8 +209,7 @@ async fn browser_failures_are_unavailable_not_sign_in() {
         let error = browser
             .following()
             .await
-            .err()
-            .expect("must report unavailable");
+            .expect_err("must report unavailable");
         assert_eq!((error.0, error.1), (UNAVAILABLE.0, UNAVAILABLE.1));
         server.abort();
     }
@@ -139,8 +304,14 @@ async fn viewport(Json(data): Json<Value>) -> Json<Value> {
     Json(json!({"ok":true,"width":412,"height":640}))
 }
 
+async fn activate(Json(data): Json<Value>) -> Json<Value> {
+    assert_eq!(data, json!({"userId":"even-x"}));
+    Json(json!({"ok":true}))
+}
+
 fn tab_routes() -> Router {
     Router::new()
+        .route("/tabs/reader/activate", post(activate))
         .route(
             "/tabs",
             get(|| async {
@@ -190,6 +361,7 @@ async fn open_home_creates_one_tab_then_reattaches() {
             post(|| async { Json(json!({"ok":true})) }),
         )
         .route("/tabs/reader/viewport", post(viewport));
+    let router = router.route("/tabs/reader/activate", post(activate));
     let (browser, server) = serve(router).await;
     for _ in 0..2 {
         assert_eq!(browser.open_home().await.ok().as_deref(), Some("reader"));
@@ -201,6 +373,7 @@ async fn open_home_creates_one_tab_then_reattaches() {
 async fn serve(router: Router) -> (Browser, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let browser = Browser {
+        operation_timeout: OPERATION_TIMEOUT,
         client: Client::new(),
         base_url: format!("http://{}", listener.local_addr().unwrap()),
         api_key: "test-key".into(),
@@ -230,6 +403,7 @@ async fn open_home_reuses_the_existing_camofox_tab() {
             }),
         )
         .route("/tabs/reader/viewport", post(viewport));
+    let router = router.route("/tabs/reader/activate", post(activate));
     let (browser, server) = serve(router).await;
     assert_eq!(browser.open_home().await.ok().as_deref(), Some("reader"));
     assert_eq!(*calls.lock().unwrap(), ["navigate"]);

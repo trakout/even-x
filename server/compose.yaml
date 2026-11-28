@@ -60,6 +60,4 @@ services:
       timeout: 4s
       retries: 10
 volumes:
-  # Retain old Chromium data for rollback; Firefox starts a separate profile.
-  browser-home:
   camofox-home:

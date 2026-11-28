@@ -4,3 +4,4 @@
 *.ehpk
 .env
 credentials.env
+.DS_Store

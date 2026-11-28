@@ -19,17 +19,24 @@ const NOT_READY: Problem = Problem(
     StatusCode::BAD_GATEWAY,
     "Following did not finish loading. Check X in phone settings, then retry.",
 );
+const TIMED_OUT: Problem = Problem(
+    StatusCode::GATEWAY_TIMEOUT,
+    "The private browser timed out. Retry in a moment.",
+);
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(40);
 const HOME: &str = "https://x.com/home";
 
 pub struct Browser {
     client: Client,
     base_url: String,
     api_key: String,
+    operation_timeout: Duration,
 }
 
 impl Browser {
     pub fn new() -> Self {
         Self {
+            operation_timeout: OPERATION_TIMEOUT,
             client: Client::builder()
                 .timeout(Duration::from_secs(45))
                 .build()
@@ -89,6 +96,21 @@ impl Browser {
     }
 
     pub async fn open_home(&self) -> Result<String> {
+        self.bounded("open_home", async {
+            let id = self.open_home_inner().await?;
+            // Health probes and popups can obscure the API-controlled X tab.
+            self.request(
+                Method::POST,
+                &format!("/tabs/{id}/activate"),
+                Some(json!({"userId":"even-x"})),
+            )
+            .await?;
+            Ok(id)
+        })
+        .await
+    }
+
+    async fn open_home_inner(&self) -> Result<String> {
         let id = self.home_tab().await?;
         self.request(
             Method::POST,
@@ -102,7 +124,28 @@ impl Browser {
     }
 
     pub async fn following(&self) -> Result<Value> {
-        let id = self.open_home().await?;
+        self.bounded("following", self.following_inner()).await
+    }
+
+    async fn bounded<T>(
+        &self,
+        operation: &str,
+        future: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        tokio::time::timeout(self.operation_timeout, future)
+            .await
+            .map_err(|_| {
+                eprintln!(
+                    "browser operation={operation} timed out after {}ms",
+                    self.operation_timeout.as_millis()
+                );
+                TIMED_OUT
+            })?
+    }
+
+    async fn following_inner(&self) -> Result<Value> {
+        // One budget includes tab lookup, navigation, viewport, and every poll.
+        let id = self.open_home_inner().await?;
         let until = Instant::now() + Duration::from_secs(18);
         loop {
             let page = self

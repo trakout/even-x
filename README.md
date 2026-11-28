@@ -27,7 +27,7 @@ Run `npm test` with Google Chrome installed to check pairing and feed reading. C
 
 The server builds a pinned Camofox container with Xvfb, x11vnc and noVNC. The existing phone sign-in flow and short-lived desktop tickets are unchanged. Neither the browser API nor native VNC is published to the host. The gateway remains bound to localhost for private HTTPS access through Tailscale.
 
-Upgrading from Chromium requires signing into X again. Camofox stores cookies and localStorage in a separate `camofox-home` volume; the old `browser-home` volume is left untouched for rollback. Graceful container shutdown checkpoints the new session; use `docker compose stop` rather than force-killing it. Recent changes can be lost on a hard crash before a checkpoint.
+Upgrading from Chromium requires signing into X again. Camofox stores cookies and localStorage in `camofox-home`; Chromium's old `browser-home` volume is no longer part of the stack. Graceful container shutdown checkpoints the new session; use `docker compose stop` rather than force-killing it. Recent changes can be lost on a hard crash before a checkpoint.
 
 The browser's Playwright version is pinned because newer Firefox protocol fields can break Camoufox. The `portrait` launch plugin removes fixed window-dimension spoofing, which otherwise causes portrait viewport resizing to hang. Keep its test and the real VNC smoke test when updating browser dependencies.
 
@@ -42,6 +42,10 @@ PAIR_KEY=$(printf '%064d' 0) docker compose -p even-x-camofox-test -f server/com
 ```
 
 This disposable stack uses a public test key: never sign into a real account in it. The smoke test opens X's public sign-in page, tests keyboard input through noVNC on a local fixture, runs the Following extractor against fixture posts in Camoufox, and verifies cookie/localStorage restoration and API restart behavior. An authenticated X feed and the installed phone app still require an account/device acceptance test.
+
+To check the native simulator rather than a mocked SDK bridge, run the disposable stack in the `colima-even-x` Docker context, expose its localhost gateway through a private HTTPS origin, then run `QA_SERVER=https://your-local-test-origin node scripts/simulator-qa.mjs` from `frontend/`. This local-only driver starts the installed native simulator and clicks the real app controls. Pair using its normal pairing screen (the disposable key is 64 zeros). From the repository root, run `node server/tests/simulator-smoke.mjs`. It verifies repeated signed-out refreshes, pauses the disposable browser container to reproduce a stalled refresh, checks that the UI recovers within the server's 40-second deadline, unpauses in a `finally` block, and checks subsequent refresh/sign-in recovery. It does not test an authenticated feed. Stop the QA driver when finished; never use it with a production server.
+
+Sign-in explicitly activates the API-controlled X tab so noVNC does not show a different window. Refresh and sign-in each share a 40-second browser-operation budget; a stalled browser returns a retryable timeout instead of accumulating per-request waits. This releases the refresh lock but does not forcibly terminate browser-side JavaScript.
 
 ## Releases
 
